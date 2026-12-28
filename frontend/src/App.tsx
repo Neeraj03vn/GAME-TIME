@@ -1,0 +1,305 @@
+import { useEffect, useRef, useState } from 'react'
+import { BrowserRouter, Link, Route, Routes, useNavigate, useParams } from 'react-router-dom'
+import { Copy, Gamepad2, LogOut, Plus, Search, Users, Wifi, WifiOff } from 'lucide-react'
+
+const API = '/api'
+
+type Session = { token: string; player: { id: string; name: string } }
+type RoomState = {
+  room: { name: string; key: string; game: string; status: string; maxPlayers: number; hostId: string }
+  players: Array<{ id: string; name: string; host: boolean; connected: boolean }>
+  round?: { id: string; number: number; status: string; winnerId?: string; currentNumber?: number; history: number[] }
+  self?: { card: (number|string)[][]; selections: number[]; lines: Array<{ line_type: string; line_identifier: number }>; lineCount: number }
+  standings?: Array<{ id: string; name: string; lineCount: number }>
+}
+
+function getSession(): Session | null {
+  const value = localStorage.getItem('fun-games-session')
+  return value ? JSON.parse(value) : null
+}
+
+async function api(path: string, session: Session, method = 'GET', body?: object) {
+  const response = await fetch(`${API}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-Player-Token': session.token },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = await response.json()
+  if (!response.ok) throw new Error(data.error || 'Request failed')
+  return data
+}
+
+function Header({ sessionName }: { sessionName?: string }) {
+  return (
+    <header className="header">
+      <Link to="/" className="brand"><span className="brand-mark"><Gamepad2 size={22}/></span> FUN GAMES</Link>
+      <nav>
+        <a href="#games">Available Games</a>
+        <a href="#how">How to Play</a>
+      </nav>
+      {sessionName && <div className="player-chip"><span className="status-dot"/> {sessionName}</div>}
+    </header>
+  )
+}
+
+function Home() {
+  const navigate = useNavigate()
+  const [session, setSession] = useState<Session | null>(getSession())
+  const [modal, setModal] = useState<'create' | 'join' | null>(null)
+  const [name, setName] = useState('')
+  const [roomName, setRoomName] = useState('')
+  const [maxPlayers, setMaxPlayers] = useState(6)
+  const [search, setSearch] = useState('')
+  const [rooms, setRooms] = useState<Array<{name:string; key:string; game:string; players:number; maxPlayers:number}>>([])
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!session) {
+      const guestName = `Guest${Math.floor(1000 + Math.random()*9000)}`
+      fetch(`${API}/players/session/`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({name:guestName}) })
+        .then(r => r.json()).then(data => { localStorage.setItem('fun-games-session', JSON.stringify(data)); setSession(data); setName(data.player.name) })
+    } else setName(session.player.name)
+  }, [])
+
+  const searchRooms = async () => {
+    if (!session) return
+    try { const data = await api(`/rooms/?search=${encodeURIComponent(search)}`, session); setRooms(data.rooms) }
+    catch (e) { setError((e as Error).message) }
+  }
+
+  useEffect(() => { if (modal === 'join' && session) searchRooms() }, [modal])
+
+  const createRoom = async () => {
+    if (!session) return
+    setError('')
+    try {
+      const data = await api('/rooms/', session, 'POST', {name: roomName, maxPlayers, hostName:name})
+      navigate(`/room/${data.room.room.key}`)
+    } catch (e) { setError((e as Error).message) }
+  }
+
+  const joinKey = async (key: string) => {
+    if (!session) return
+    setError('')
+    try { await api(`/rooms/${key}/join/`, session, 'POST', {name}); navigate(`/room/${key}`) }
+    catch (e) { setError((e as Error).message) }
+  }
+
+  return (
+    <div className="page">
+      <Header sessionName={name}/>
+      <main>
+        <section className="hero-section">
+          <div className="hero-copy">
+            <div className="eyebrow">MULTIPLAYER PARTY GAMES</div>
+            <h1>Play Together.<br/><span>Have Fun Together!</span></h1>
+            <p>Create private rooms and play real-time games with friends. No accounts, just good times.</p>
+            <div className="hero-actions">
+              <button className="button primary" onClick={() => setModal('create')}><Plus size={18}/> Create Room</button>
+              <button className="button secondary" onClick={() => setModal('join')}><Users size={18}/> Join Room</button>
+            </div>
+          </div>
+          <div className="hero-art"><div className="ball ball-one">B</div><div className="ball ball-two">I</div><div className="ball ball-three">N</div><div className="ball ball-four">G</div><div className="ball ball-five">O</div></div>
+        </section>
+        <section id="games" className="games-section">
+          <div className="section-heading"><div><span>GAMES</span><h2>Choose a game</h2></div></div>
+          <article className="game-card">
+            <div className="game-visual"><div className="mini-card">{['B','I','N','G','O'].map((letter,i)=><b key={letter} className={i===2?'free':''}>{i===2?'★':letter}</b>)}</div></div>
+            <div className="game-info"><div className="live-label">MULTIPLAYER</div><h3>BINGO</h3><p>Complete five unique lines before your friends. Fast, social, and full of surprises.</p><button className="button primary" onClick={() => setModal('create')}>Play Now</button></div>
+          </article>
+        </section>
+        <section id="how" className="how-section"><span>HOW TO PLAY</span><h2>Three steps. One winner.</h2><div className="steps"><div><b>1</b><h3>Create or join</h3><p>Start a private room and share the key.</p></div><div><b>2</b><h3>Mark your card</h3><p>Select only numbers that are announced and on your card.</p></div><div><b>3</b><h3>Complete five lines</h3><p>The first player to five unique lines wins.</p></div></div></section>
+      </main>
+      {modal && <div className="modal-backdrop" onMouseDown={() => setModal(null)}><div className="modal" onMouseDown={e=>e.stopPropagation()}>
+        <button className="modal-close" onClick={()=>setModal(null)}>×</button>
+        {modal === 'create' ? <>
+          <h2>Create a BINGO room</h2><p>Set up a private game for your friends.</p>
+          <label>Player name<input value={name} onChange={e=>setName(e.target.value)} placeholder="Your name"/></label>
+          <label>Room name<input value={roomName} onChange={e=>setRoomName(e.target.value)} placeholder="Friday Night Bingo"/></label>
+          <label>Maximum players<select value={maxPlayers} onChange={e=>setMaxPlayers(Number(e.target.value))}>{[2,3,4,5,6,7,8,9,10].map(n=><option key={n} value={n}>{n} players</option>)}</select></label>
+          {error && <div className="error">{error}</div>}<button className="button primary full" onClick={createRoom}>Create Room</button>
+        </> : <>
+          <h2>Join a room</h2><p>Enter a room key or choose an available room.</p>
+          <label>Your name<input value={name} onChange={e=>setName(e.target.value)} placeholder="Enter your name"/></label>
+          <label>Room key<div className="inline-field"><input onKeyDown={e=>{if(e.key==='Enter') joinKey((e.target as HTMLInputElement).value)}} placeholder="ABCD1234"/><button className="button primary" onClick={e=>joinKey((e.currentTarget.previousElementSibling as HTMLInputElement).value)}>Join</button></div></label>
+          <div className="search-row"><Search size={17}/><input value={search} onChange={e=>setSearch(e.target.value)} onKeyUp={searchRooms} placeholder="Search room name"/></div>
+          <div className="room-list">{rooms.map(r=><button key={r.key} onClick={()=>joinKey(r.key)}><div><b>{r.name}</b><span>{r.players}/{r.maxPlayers} players</span></div><code>{r.key}</code></button>)}</div>
+          {error && <div className="error">{error}</div>}
+        </>}
+      </div></div>}
+    </div>
+  )
+}
+
+function RoomPage() {
+  const { key } = useParams()
+  const navigate = useNavigate()
+  const [session, setSession] = useState<Session|null>(getSession())
+  const [state, setState] = useState<RoomState|null>(null)
+  const [error, setError] = useState('')
+  const [connected, setConnected] = useState(false)
+  const [joinPrompt, setJoinPrompt] = useState(false)
+  const [joinName, setJoinName] = useState(session?.player.name || '')
+  const [countdown, setCountdown] = useState<number|null>(null)
+  const [copiedKey, setCopiedKey] = useState(false)
+  const [copiedInvite, setCopiedInvite] = useState(false)
+  const socketRef = useRef<WebSocket|null>(null)
+
+  useEffect(() => {
+    if (session) return
+    const guestName = `Guest${Math.floor(1000 + Math.random()*9000)}`
+    fetch(`${API}/players/session/`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:guestName}) })
+      .then(r => r.json()).then(data => {
+        localStorage.setItem('fun-games-session', JSON.stringify(data))
+        setSession(data)
+        setJoinName(data.player.name)
+      })
+  }, [])
+
+  useEffect(() => {
+    if (!state || !session || state.room.status !== 'waiting') return
+    const alreadyJoined = state.players.some(p => p.id === session.player.id)
+    setJoinPrompt(!alreadyJoined)
+  }, [state, session])
+
+  useEffect(() => {
+    if (countdown === null) return
+    if (countdown === 0) { setCountdown(null); refresh(); return }
+    const timer = window.setTimeout(() => setCountdown(countdown - 1), 1000)
+    return () => window.clearTimeout(timer)
+  }, [countdown])
+
+  const copyText = async (text: string, kind: 'key'|'invite') => {
+    try { await navigator.clipboard.writeText(text) }
+    catch {
+      const area = document.createElement('textarea')
+      area.value = text
+      document.body.appendChild(area)
+      area.select()
+      document.execCommand('copy')
+      area.remove()
+    }
+    if (kind === 'key') { setCopiedKey(true); window.setTimeout(() => setCopiedKey(false), 1800) }
+    else { setCopiedInvite(true); window.setTimeout(() => setCopiedInvite(false), 1800) }
+  }
+
+  const refresh = async () => {
+    if (!session || !key) return
+    try { setState(await api(`/rooms/${key}/`, session)) } catch (e) { setError((e as Error).message) }
+  }
+
+  useEffect(() => {
+    refresh()
+    const interval = window.setInterval(refresh, 10000)
+    if (!session) return () => clearInterval(interval)
+    let socket: WebSocket
+    let reconnectTimer: number | undefined
+    let disposed = false
+
+    const connect = () => {
+      if (disposed) return
+      socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/rooms/${key}/?token=${encodeURIComponent(session.token)}`)
+      socketRef.current = socket
+      socket.onopen = () => setConnected(true)
+      socket.onclose = () => {
+        setConnected(false)
+        reconnectTimer = window.setTimeout(connect, 2000)
+      }
+      socket.onmessage = event => {
+        try {
+          const message = JSON.parse(event.data)
+          if (message.type === 'game_started' || message.type === 'rematch_started') setCountdown(message.countdown || 3)
+        } catch {}
+        refresh()
+      }
+    }
+
+    connect()
+    return () => {
+      disposed = true
+      clearInterval(interval)
+      if (reconnectTimer) window.clearTimeout(reconnectTimer)
+      socket?.close()
+    }
+  }, [key, session?.token])
+
+  useEffect(() => {
+    if (!session || !state || state.room.hostId !== session.player.id || state.room.status !== 'playing' || state.round?.status !== 'active') return
+    const interval = window.setInterval(async () => {
+      try { await api(`/rooms/${key}/announce/`, session, 'POST') } catch {}
+    }, 7000)
+    return () => clearInterval(interval)
+  }, [state?.room.status, state?.room.hostId, state?.round?.status])
+
+  if (!session) return <div className="loading">Starting your player session…</div>
+  if (!state) return <div className="loading">{error || 'Loading room…'}</div>
+
+  const isHost = state.room.hostId === session.player.id
+  const leave = async () => { await api(`/rooms/${key}/leave/`, session, 'POST'); navigate('/') }
+  const joinRoom = async () => {
+    if (!joinName.trim()) { setError('Please enter your name'); return }
+    try {
+      const joined = await api(`/rooms/${key}/join/`, session, 'POST', {name:joinName.trim()})
+      const updated = {...session, player:{...session.player, name:joinName.trim()}}
+      localStorage.setItem('fun-games-session', JSON.stringify(updated))
+      setSession(updated)
+      setState(joined)
+      setJoinPrompt(false)
+    } catch(e) { setError((e as Error).message) }
+  }
+  const start = async () => { try { setCountdown(3); setState(await api(`/rooms/${key}/start/`, session, 'POST')) } catch(e) { setCountdown(null); setError((e as Error).message) } }
+  const rematch = async () => { try { setCountdown(3); setState(await api(`/rooms/${key}/rematch/`, session, 'POST')) } catch(e) { setCountdown(null); setError((e as Error).message) } }
+  const selectNumber = async (number:number) => {
+    if (!state.round) return
+    try { setState(await api(`/rooms/${key}/select/`, session, 'POST', {roundId: state.round.id, number})) } catch(e) { setError((e as Error).message) }
+  }
+
+  if (state.round?.status === 'ended') {
+    const winner = state.standings?.find(p=>p.id===state.round?.winnerId)?.name || 'Player'
+    const won = state.round.winnerId === session.player.id
+    return <><div className="page game-page"><Header sessionName={session.player.name}/><main className="result-screen"><div className="result-card"><div className="trophy">★</div><h1>{won?'BINGO! YOU WON!':'GAME OVER!'}</h1>{!won&&<h2>{winner} WON!</h2>}<p>{state.self?.lineCount || 0}/5 Lines Completed</p><div className="result-actions"><button className="button primary" onClick={rematch} disabled={!isHost}>{isHost?'Play Again':'Waiting for host'}</button><button className="button secondary" onClick={leave}>Exit Lobby</button></div></div></main></div>{countdown !== null&&<div className="countdown-overlay"><span>GET READY</span><b>{countdown}</b></div>}</>
+  }
+
+  if (state.room.status === 'waiting') return (
+    <>
+    {joinPrompt && <div className="modal-backdrop"><div className="modal join-modal"><h2>Join {state.room.name}</h2><p>Enter your name and join this BINGO room.</p><label>Your name<input value={joinName} onChange={e=>setJoinName(e.target.value)} placeholder="Player name"/></label><div className="room-key-preview"><span>ROOM KEY</span><b>{state.room.key}</b></div>{error&&<div className="error">{error}</div>}<button className="button primary full" onClick={joinRoom}>Join Room</button></div></div>}
+    {countdown !== null && <div className="countdown-overlay"><span>GET READY</span><b>{countdown > 0 ? countdown : 'GO!'}</b></div>}
+    <div className="page lobby-page"><Header sessionName={session.player.name}/>
+      <main className="lobby"><div className="lobby-main"><div className="lobby-title"><div><span>WAITING LOBBY</span><h1>{state.room.name}</h1></div><div className={connected?'connection online':'connection'}>{connected?<Wifi size={16}/>:<WifiOff size={16}/>} {connected?'Connected':'Reconnecting'}</div></div>
+        <div className="room-info"><div><span>ROOM KEY</span><button onClick={()=>copyText(state.room.key,'key')}><b>{copiedKey?'COPIED!':state.room.key}</b><Copy size={16}/></button></div><div><span>GAME</span><b>BINGO</b></div><div><span>PLAYERS</span><b>{state.players.length}/{state.room.maxPlayers}</b></div></div>
+        <div className="player-grid">{state.players.map(p=><div className="player-card" key={p.id}><div className="avatar">{p.name.slice(0,1).toUpperCase()}</div><div><b>{p.name}</b><span>{p.host?'HOST':'PLAYER'} · {p.connected?'Connected':'Disconnected'}</span></div></div>)}</div>
+        {error&&<div className="error">{error}</div>}
+        <div className="lobby-actions"><button className="button secondary" onClick={()=>copyText(`${window.location.origin}/room/${state.room.key}`,'invite')}>{copiedInvite?'Copied!':'Copy Invitation Link'}</button><button className="button danger" onClick={leave}><LogOut size={17}/> Leave Room</button>{isHost&&<button className="button primary" disabled={state.players.filter(p=>p.connected).length<2} onClick={start}>Start Game</button>}</div>
+      </div></main>
+    </div>
+    </>
+  )
+
+  const history = state.round?.history || []
+  const card = state.self?.card || []
+  const selections = new Set(state.self?.selections || [])
+  return (
+    <><div className="page game-page"><Header sessionName={session.player.name}/>
+      <main className="game-layout"><aside className="game-side"><div><span>ROUND STATUS</span><h2>{state.room.name}</h2></div><div className="standings"><h3>Standings</h3>{state.standings?.map(p=><div key={p.id}><span>{p.name}</span><b>{p.lineCount}/5</b></div>)}</div><button className="button danger" onClick={leave}><LogOut size={16}/> Leave Game</button></aside>
+        <section className="game-center"><div className="announcement"><span>ANNOUNCED NUMBER</span><div className="number-orbit"><div className="number-main">{state.round?.currentNumber || '—'}</div>{history.slice(-7).map((n,i)=><b key={n} className={`orbit orbit-${i}`}>{n}</b>)}</div></div>
+          {error&&<div className="error game-error">{error}</div>}
+          <div className="bingo-card">{['B','I','N','G','O'].map((l)=><div className="letter" key={l}>{l}</div>)}
+            {card.flatMap((row,r)=>row.map((value,c)=>{
+              const selected=value==='FREE'||(typeof value==='number'&&selections.has(value))
+              const completed=(state.self?.lines||[]).some(line =>
+                (line.line_type==='row' && line.line_identifier===r) ||
+                (line.line_type==='column' && line.line_identifier===c) ||
+                (line.line_type==='diagonal' && ((line.line_identifier===0&&r===c)||(line.line_identifier===1&&r+c===4)))
+              )
+              return <button key={`${r}-${c}`} className={`bingo-cell ${value==='FREE'?'free':''} ${selected?'selected':''} ${completed?'completed':''}`} disabled={value==='FREE'||selected||!history.includes(value as number)} onClick={()=>typeof value==='number'&&selectNumber(value)}>{value==='FREE'?'★':value}</button>
+            }))}
+          </div><div className="progress">Winning progress <b>{state.self?.lineCount||0}/5 lines</b></div>
+        </section>
+      </main>
+    </div>{countdown !== null&&<div className="countdown-overlay"><span>GET READY</span><b>{countdown}</b></div>}</>
+  )
+}
+
+export default function App() {
+  return <BrowserRouter><Routes><Route path="/" element={<Home/>}/><Route path="/room/:key" element={<RoomPage/>}/></Routes></BrowserRouter>
+}

@@ -1,0 +1,66 @@
+# FUN GAMES
+
+A real-time multiplayer gaming website built with React, Django Channels, PostgreSQL, Redis, and Vite.
+
+## Current implementation
+
+- Responsive FUN GAMES home page
+- Guest player sessions
+- Private room creation, key joining, room-name search, and invitation URLs
+- Real-time lobby via Django Channels WebSockets
+- Host start/rematch controls and host transfer
+- Independent 75-number BINGO cards
+- Shared backend-generated announcement sequence
+- Backend validation for selections and completed lines
+- Five-line winner detection and game-end screen
+- PostgreSQL and Redis Docker Compose services
+- SQLite development fallback
+
+## Run locally
+
+1. Start the frontend:
+
+```powershell
+cd frontend
+npm install
+npm run dev -- --host 127.0.0.1
+```
+
+2. Start the backend:
+
+```powershell
+cd backend
+python manage.py migrate
+python -m daphne -b 127.0.0.1 -p 8008 config.asgi:application
+```
+
+Open `http://127.0.0.1:5177`.
+
+## PostgreSQL and Redis
+
+```powershell
+docker compose up -d
+```
+
+Set these environment variables in `backend/.env`:
+
+```text
+POSTGRES_DB=fun_games
+POSTGRES_USER=fun_games
+POSTGRES_PASSWORD=fun_games
+POSTGRES_HOST=127.0.0.1
+POSTGRES_PORT=5432
+USE_REDIS=true
+REDIS_URL=redis://127.0.0.1:6379/0
+DJANGO_SECRET_KEY=replace-in-production
+```
+
+## Test commands
+
+```powershell
+cd backend
+python manage.py test core
+python manage.py check
+cd ..\frontend
+npm run build
+```
