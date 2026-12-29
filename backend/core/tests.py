@@ -4,6 +4,14 @@ from .models import *
 from .views import completed_lines, generate_card
 
 
+class HealthCheckTests(TestCase):
+    def test_root_path_returns_healthy_status(self):
+        response = self.client.get('/')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['status'], 'ok')
+
+
 class BingoEngineTests(TestCase):
     def test_card_free_center_and_ranges(self):
         card = generate_card()

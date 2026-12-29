@@ -44,6 +44,8 @@ The frontend and Django backend must both be deployed. Configure the frontend's
 and redeploy the frontend. The frontend uses that backend host for both HTTP
 requests and room WebSockets. Leaving it unset uses `/api`, which only works
 when the frontend host also proxies `/api` and `/ws` to Django.
+The Django backend responds to `/` and `/api/health/` with a health status for
+hosting-platform checks.
 
 ## PostgreSQL and Redis
 
