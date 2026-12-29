@@ -257,7 +257,7 @@ function RoomPage() {
     if (!session || !state || state.room.hostId !== session.player.id || state.room.status !== 'playing' || state.round?.status !== 'active') return
     const interval = window.setInterval(async () => {
       try { await api(`/rooms/${key}/announce/`, session, 'POST') } catch {}
-    }, 7000)
+    }, 5000)
     return () => clearInterval(interval)
   }, [state?.room.status, state?.room.hostId, state?.round?.status])
 
@@ -306,24 +306,48 @@ function RoomPage() {
   )
 
   const history = state.round?.history || []
+  const tubeNumbers = history.slice(-10)
   const card = state.self?.card || []
   const selections = new Set(state.self?.selections || [])
+  const lineCount = state.self?.lineCount ?? 0
   return (
     <><div className="page game-page"><Header sessionName={session.player.name}/>
       <main className="game-layout"><aside className="game-side"><div><span>ROUND STATUS</span><h2>{state.room.name}</h2></div><div className="standings"><h3>Standings</h3>{state.standings?.map(p=><div key={p.id}><span>{p.name}</span><b>{p.lineCount}/5</b></div>)}</div><button className="button danger" onClick={leave}><LogOut size={16}/> Leave Game</button></aside>
-        <section className="game-center"><div className="announcement"><span>ANNOUNCED NUMBER</span><div className="number-orbit"><div className="number-main">{state.round?.currentNumber || '—'}</div>{history.slice(-7).map((n,i)=><b key={n} className={`orbit orbit-${i}`}>{n}</b>)}</div></div>
+        <section className="game-center"><div className="announcement"><span>ANNOUNCED NUMBER</span>
+          <div className="number-tube" role="img" aria-label={tubeNumbers.length ? `Latest called number ${tubeNumbers[tubeNumbers.length - 1]}; recent numbers ${tubeNumbers.join(', ')}` : 'No numbers called yet'}>
+            {tubeNumbers.length === 0 && <span className="tube-empty">Waiting for the first number…</span>}
+            {tubeNumbers.map((number, index) => {
+              const distanceFromLatest = tubeNumbers.length - index - 1
+              const isLatest = distanceFromLatest === 0
+              const right = isLatest ? 12 : 92 + (distanceFromLatest - 1) * 48
+              return <span
+                key={`${state.round?.id}-${number}`}
+                className={`tube-ball tube-ball-${number % 5}${isLatest ? ' tube-ball-latest' : ''}`}
+                style={{right}}
+                aria-hidden="true"
+              >{number}</span>
+            })}
+          </div>
+        </div>
           {error&&<div className="error game-error">{error}</div>}
           <div className="bingo-card">{['B','I','N','G','O'].map((l)=><div className="letter" key={l}>{l}</div>)}
             {card.flatMap((row,r)=>row.map((value,c)=>{
               const selected=value==='FREE'||(typeof value==='number'&&selections.has(value))
+              const called=typeof value==='number'&&history.includes(value)
               const completed=(state.self?.lines||[]).some(line =>
                 (line.line_type==='row' && line.line_identifier===r) ||
                 (line.line_type==='column' && line.line_identifier===c) ||
                 (line.line_type==='diagonal' && ((line.line_identifier===0&&r===c)||(line.line_identifier===1&&r+c===4)))
               )
-              return <button key={`${r}-${c}`} className={`bingo-cell ${value==='FREE'?'free':''} ${selected?'selected':''} ${completed?'completed':''}`} disabled={value==='FREE'||selected||!history.includes(value as number)} onClick={()=>typeof value==='number'&&selectNumber(value)}>{value==='FREE'?'★':value}</button>
+              return <button key={`${r}-${c}`} className={`bingo-cell ${value==='FREE'?'free':''} ${called?'called':''} ${selected?'selected':''} ${completed?'completed':''}`} disabled={value==='FREE'||selected||!history.includes(value as number)} onClick={()=>typeof value==='number'&&selectNumber(value)}>{value==='FREE'?'★':value}</button>
             }))}
-          </div><div className="progress">Winning progress <b>{state.self?.lineCount||0}/5 lines</b></div>
+          </div>
+          <div className="progress">
+            <div className="progress-label"><span>Winning progress</span><b>{lineCount}/5 lines</b></div>
+            <div className="progress-track" role="progressbar" aria-label="Winning progress" aria-valuemin={0} aria-valuemax={5} aria-valuenow={Math.min(lineCount, 5)}>
+              <span className="progress-fill" style={{width: `${Math.min(lineCount, 5) * 20}%`}}/>
+            </div>
+          </div>
         </section>
       </main>
     </div>{countdown !== null&&<div className="countdown-overlay"><span>GET READY</span><b>{countdown}</b></div>}</>
