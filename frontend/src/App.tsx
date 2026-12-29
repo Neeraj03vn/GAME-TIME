@@ -306,7 +306,7 @@ function RoomPage() {
   )
 
   const history = state.round?.history || []
-  const tubeNumbers = history.slice(-10)
+  const tubeNumbers = history.slice(-10).reverse()
   const card = state.self?.card || []
   const selections = new Set(state.self?.selections || [])
   const lineCount = state.self?.lineCount ?? 0
@@ -314,16 +314,15 @@ function RoomPage() {
     <><div className="page game-page"><Header sessionName={session.player.name}/>
       <main className="game-layout"><aside className="game-side"><div><span>ROUND STATUS</span><h2>{state.room.name}</h2></div><div className="standings"><h3>Standings</h3>{state.standings?.map(p=><div key={p.id}><span>{p.name}</span><b>{p.lineCount}/5</b></div>)}</div><button className="button danger" onClick={leave}><LogOut size={16}/> Leave Game</button></aside>
         <section className="game-center"><div className="announcement"><span>ANNOUNCED NUMBER</span>
-          <div className="number-tube" role="img" aria-label={tubeNumbers.length ? `Latest called number ${tubeNumbers[tubeNumbers.length - 1]}; recent numbers ${tubeNumbers.join(', ')}` : 'No numbers called yet'}>
+          <div className="number-tube" role="img" aria-label={tubeNumbers.length ? `Latest called number ${tubeNumbers[0]}; recent numbers ${tubeNumbers.join(', ')}` : 'No numbers called yet'}>
             {tubeNumbers.length === 0 && <span className="tube-empty">Waiting for the first number…</span>}
             {tubeNumbers.map((number, index) => {
-              const distanceFromLatest = tubeNumbers.length - index - 1
-              const isLatest = distanceFromLatest === 0
-              const right = isLatest ? 12 : 92 + (distanceFromLatest - 1) * 48
+              const isLatest = index === 0
+              const left = isLatest ? 12 : 60 + (index - 1) * 48
               return <span
                 key={`${state.round?.id}-${number}`}
                 className={`tube-ball tube-ball-${number % 5}${isLatest ? ' tube-ball-latest' : ''}`}
-                style={{right}}
+                style={{left}}
                 aria-hidden="true"
               >{number}</span>
             })}
