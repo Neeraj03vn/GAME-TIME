@@ -1,8 +1,10 @@
+import json
 import hashlib
 import secrets
 import string
 import random
-from django.db import transaction
+import uuid
+from django.db import IntegrityError, transaction
 from django.http import JsonResponse
 from django.utils import timezone
 from django.views.decorators.http import require_http_methods
@@ -19,6 +21,18 @@ def get_player(request):
     return Player.objects.filter(session_hash=hashlib.sha256(token.encode()).hexdigest()).first()
 
 
+def line_cell_indexes(line_type, identifier):
+    if line_type == 'row':
+        return [identifier * 5 + column for column in range(5)]
+    if line_type == 'column':
+        return [row * 5 + identifier for row in range(5)]
+    if line_type == 'diagonal' and identifier == 0:
+        return [index * 5 + index for index in range(5)]
+    if line_type == 'diagonal' and identifier == 1:
+        return [index * 5 + (4 - index) for index in range(5)]
+    return []
+
+
 def room_snapshot(room, player=None):
     round_obj = room.rounds.order_by('-started_at').first()
     memberships = list(room.memberships.select_related('player').filter(left_at=None))
@@ -32,10 +46,35 @@ def room_snapshot(room, player=None):
         'players': players,
     }
     if round_obj:
-        announcements = list(round_obj.announcements.values_list('number', flat=True))
-        data['round'] = {'id': str(round_obj.id), 'number': round_obj.round_number, 'status': round_obj.status,
-                         'winnerId': str(round_obj.winner_id) if round_obj.winner_id else None,
-                         'currentNumber': announcements[-1] if announcements else None, 'history': announcements}
+        announcements = list(round_obj.announcements.order_by('order').values_list('number', flat=True))
+        winner_line = None
+        winner_name = None
+        if round_obj.winner_id:
+            winner_name = round_obj.winner.name
+            completed_line = CompletedWinningLine.objects.filter(
+                round=round_obj, player_id=round_obj.winner_id
+            ).order_by('id').first()
+            winner_card = BingoCard.objects.filter(
+                round=round_obj, player_id=round_obj.winner_id
+            ).first()
+            if completed_line and winner_card:
+                cells = line_cell_indexes(completed_line.line_type, completed_line.line_identifier)
+                flat_card = [value for row in winner_card.arrangement for value in row]
+                winner_line = {
+                    'line_type': completed_line.line_type,
+                    'line_identifier': completed_line.line_identifier,
+                    'numbers': [flat_card[index] for index in cells],
+                }
+        data['round'] = {
+            'id': str(round_obj.id),
+            'number': round_obj.round_number,
+            'status': round_obj.status,
+            'winnerId': str(round_obj.winner_id) if round_obj.winner_id else None,
+            'winnerName': winner_name,
+            'winningLine': winner_line,
+            'currentNumber': announcements[-1] if announcements else None,
+            'history': announcements,
+        }
         if player:
             card = BingoCard.objects.filter(round=round_obj, player=player).first()
             selections = set(BingoSelection.objects.filter(round=round_obj, player=player).values_list('number', flat=True))
@@ -62,7 +101,6 @@ def health(request):
 @csrf_exempt
 @require_http_methods(['POST'])
 def create_session(request):
-    import json
     body = json.loads(request.body or '{}')
     name = str(body.get('name', 'Guest')).strip()[:40] or 'Guest'
     token = secrets.token_urlsafe(32)
@@ -84,8 +122,6 @@ def rooms(request):
             qs = qs.filter(name__icontains=search)
         return JsonResponse({'rooms': [{'name': r.name, 'key': r.key, 'game': r.game.game_type,
                                         'players': r.memberships.filter(left_at=None).count(), 'maxPlayers': r.max_players} for r in qs[:20]]})
-    import json
-    import json
     player = get_player(request)
     if not player:
         return JsonResponse({'error': 'Invalid or missing player session'}, status=401)
@@ -118,7 +154,6 @@ def room_detail(request, key):
 @csrf_exempt
 @require_http_methods(['POST'])
 def join_room(request, key):
-    import json
     player = get_player(request)
     if not player:
         return JsonResponse({'error': 'Invalid or missing player session'}, status=401)
@@ -127,12 +162,14 @@ def join_room(request, key):
         return JsonResponse({'error': 'Room not found'}, status=404)
     if room.status == 'closed':
         return JsonResponse({'error': 'Room is closed'}, status=400)
+    membership = RoomMembership.objects.filter(room=room, player=player).first()
+    if room.status != 'waiting' and not membership:
+        return JsonResponse({'error': 'The game has already started'}, status=400)
     body = json.loads(request.body or '{}')
     player_name = str(body.get('name', '')).strip()[:40]
     if player_name:
         player.name = player_name
         player.save(update_fields=['name', 'last_active'])
-    membership = RoomMembership.objects.filter(room=room, player=player).first()
     if not membership:
         active_count = room.memberships.filter(left_at=None).count()
         if active_count >= room.max_players:
@@ -145,31 +182,31 @@ def join_room(request, key):
     return JsonResponse(room_snapshot(room, player))
 
 
-def generate_card():
-    card = []
-    ranges = [(1,15),(16,30),(31,45),(46,60),(61,75)]
-    for col, (lo, hi) in enumerate(ranges):
-        card.append(random.sample(range(lo, hi+1), 5))
-    result = [[None]*5 for _ in range(5)]
-    for row in range(5):
-        for col in range(5):
-            result[row][col] = 'FREE' if row == 2 and col == 2 else card[col][row]
-    return result
+def generate_card(used_arrangements=None):
+    used_arrangements = used_arrangements if used_arrangements is not None else set()
+    while True:
+        numbers = list(range(1, 26))
+        random.shuffle(numbers)
+        arrangement = tuple(numbers)
+        if arrangement not in used_arrangements:
+            used_arrangements.add(arrangement)
+            return [numbers[index:index + 5] for index in range(0, 25, 5)]
 
 
 def create_round(room):
     number = room.rounds.count() + 1
     round_obj = GameRound.objects.create(room=room, round_number=number, status='active')
-    sequence = list(range(1,76))
-    random.shuffle(sequence)
-    round_obj.announcement_sequence = sequence
-    round_obj.save(update_fields=['announcement_sequence'])
     room.status = 'playing'
     room.save(update_fields=['status'])
-    memberships = room.memberships.filter(left_at=None)
+    memberships = room.memberships.filter(left_at=None).order_by('joined_at', 'player_id')
+    used_arrangements = set()
     for membership in memberships:
-        BingoCard.objects.create(round=round_obj, player=membership.player, arrangement=generate_card())
-    return round_obj, sequence
+        BingoCard.objects.create(
+            round=round_obj,
+            player=membership.player,
+            arrangement=generate_card(used_arrangements),
+        )
+    return round_obj
 
 
 @csrf_exempt
@@ -179,15 +216,16 @@ def start_game(request, key):
     room = Room.objects.filter(key=key.upper()).first()
     if not player or not room:
         return JsonResponse({'error': 'Unauthorized or room not found'}, status=404)
-    if room.host_id != player.id:
-        return JsonResponse({'error': 'Only the host can start the game'}, status=403)
-    connected = room.memberships.filter(left_at=None, connected=True).count()
-    if connected < 2:
-        return JsonResponse({'error': 'At least two connected players are required'}, status=400)
-    if room.status == 'playing':
-        return JsonResponse({'error': 'Game already started'}, status=400)
-    round_obj, sequence = create_round(room)
-    round_obj.announcement_sequence = sequence
+    with transaction.atomic():
+        room = Room.objects.select_for_update().get(pk=room.pk)
+        if room.host_id != player.id:
+            return JsonResponse({'error': 'Only the host can start the game'}, status=403)
+        if room.status != 'waiting':
+            return JsonResponse({'error': 'Game already started'}, status=400)
+        connected = room.memberships.filter(left_at=None, connected=True).count()
+        if connected < 2:
+            return JsonResponse({'error': 'At least two connected players are required'}, status=400)
+        round_obj = create_round(room)
     broadcast(room, {'type': 'game_started', 'roundId': str(round_obj.id), 'countdown': 3})
     return JsonResponse(room_snapshot(room, player))
 
@@ -212,7 +250,6 @@ def completed_lines(card, selections):
 @csrf_exempt
 @require_http_methods(['POST'])
 def select_number(request, key):
-    import json
     player = get_player(request)
     room = Room.objects.filter(key=key.upper()).first()
     if not player or not room:
@@ -220,37 +257,131 @@ def select_number(request, key):
     membership = RoomMembership.objects.filter(room=room, player=player, left_at=None).first()
     if not membership:
         return JsonResponse({'error': 'Player is not a member of this room'}, status=403)
-    body = json.loads(request.body or '{}')
-    round_id = body.get('roundId')
-    number = int(body.get('number', 0))
-    round_obj = GameRound.objects.filter(id=round_id, room=room, status='active').first()
-    if not round_obj:
-        return JsonResponse({'error': 'Invalid or inactive round'}, status=400)
-    announced = set(BingoAnnouncement.objects.filter(round=round_obj).values_list('number', flat=True))
-    card_obj = BingoCard.objects.filter(round=round_obj, player=player).first()
-    if number not in announced or not card_obj or number not in [v for row in card_obj.arrangement for v in row if v != 'FREE']:
-        return JsonResponse({'error': 'Number is not announced or is not on your card'}, status=400)
-    with transaction.atomic():
-        existing = BingoSelection.objects.filter(round=round_obj, player=player, number=number).exists()
-        if existing:
-            return JsonResponse({'error': 'Number already selected'}, status=400)
-        BingoSelection.objects.create(round=round_obj, player=player, number=number)
-        selections = set(BingoSelection.objects.filter(round=round_obj, player=player).values_list('number', flat=True))
-        lines = completed_lines(card_obj.arrangement, selections)
-        for (identifier, line_type), cells in lines.items():
-            CompletedWinningLine.objects.get_or_create(round=round_obj, player=player,
-                                                       line_type=line_type, line_identifier=identifier)
-        line_count = CompletedWinningLine.objects.filter(round=round_obj, player=player).count()
-        if line_count >= 5 and not round_obj.winner_id:
-            round_obj.winner = player
-            round_obj.status = 'ended'
-            round_obj.ended_at = timezone.now()
-            round_obj.save(update_fields=['winner', 'status', 'ended_at'])
-            room.status = 'ended'
-            room.save(update_fields=['status'])
-    broadcast(room, {'type': 'number_selected', 'roundId': str(round_obj.id), 'playerId': str(player.id), 'number': number})
-    if round_obj.status == 'ended':
-        broadcast(room, {'type': 'winner_declared', 'roundId': str(round_obj.id), 'winnerId': str(player.id), 'winnerName': player.name})
+    try:
+        body = json.loads(request.body or '{}')
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return JsonResponse({'error': 'Request body must be valid JSON'}, status=400)
+    number = body.get('number')
+    if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= 25:
+        return JsonResponse({'error': 'Choose a number from 1 to 25'}, status=400)
+    expected_order = body.get('expectedOrder')
+    if isinstance(expected_order, bool) or not isinstance(expected_order, int) or expected_order < 0:
+        return JsonResponse({'error': 'Invalid announcement order'}, status=400)
+    try:
+        round_id = uuid.UUID(str(body.get('roundId')))
+    except (ValueError, TypeError, AttributeError):
+        return JsonResponse({'error': 'Invalid round'}, status=400)
+
+    winner_event = None
+    try:
+        with transaction.atomic():
+            room = Room.objects.select_for_update().filter(pk=room.pk).first()
+            if not room or room.status != 'playing':
+                return JsonResponse({'error': 'This game is not accepting numbers'}, status=400)
+            memberships = list(
+                room.memberships.filter(left_at=None)
+                .select_related('player')
+                .order_by('joined_at', 'player_id')
+            )
+            if not any(member.player_id == player.id for member in memberships):
+                return JsonResponse({'error': 'Player is not a member of this room'}, status=403)
+            round_obj = GameRound.objects.select_for_update().filter(
+                id=round_id, room=room, status='active'
+            ).first()
+            if not round_obj or round_obj.winner_id:
+                return JsonResponse({'error': 'This round is no longer active'}, status=400)
+
+            cards = {
+                card.player_id: card
+                for card in BingoCard.objects.filter(round=round_obj, player_id__in=[
+                    member.player_id for member in memberships
+                ])
+            }
+            if len(cards) != len(memberships) or player.id not in cards:
+                return JsonResponse({'error': 'A player board is missing'}, status=409)
+            player_numbers = {
+                value for row in cards[player.id].arrangement for value in row
+            }
+            if number not in player_numbers:
+                return JsonResponse({'error': 'That number is not on your board'}, status=400)
+
+            announced = list(round_obj.announcements.order_by('order').values_list('number', flat=True))
+            if number in announced:
+                return JsonResponse({'error': 'That number has already been announced'}, status=409)
+            if expected_order != len(announced):
+                return JsonResponse(
+                    {'error': 'Another player called a number. The board has been updated; try again.'},
+                    status=409,
+                )
+            announcement = BingoAnnouncement.objects.create(
+                round=round_obj,
+                number=number,
+                order=len(announced),
+            )
+            announced.append(announcement.number)
+            round_obj.announcement_position = len(announced)
+            round_obj.save(update_fields=['announcement_position'])
+
+            BingoSelection.objects.bulk_create(
+                [
+                    BingoSelection(round=round_obj, player=member.player, number=number)
+                    for member in memberships
+                ],
+                ignore_conflicts=True,
+            )
+
+            announced_set = set(announced)
+            winner_candidate = None
+            for member in memberships:
+                card = cards[member.player_id]
+                completed = completed_lines(card.arrangement, announced_set)
+                new_lines = []
+                for (identifier, line_type), cells in completed.items():
+                    _, created = CompletedWinningLine.objects.get_or_create(
+                        round=round_obj,
+                        player=member.player,
+                        line_type=line_type,
+                        line_identifier=identifier,
+                    )
+                    if created:
+                        new_lines.append((line_type, identifier, cells))
+                if winner_candidate is None and new_lines:
+                    winner_candidate = (member, new_lines[0])
+
+            if winner_candidate:
+                winning_member, (line_type, identifier, cells) = winner_candidate
+                round_obj.winner = winning_member.player
+                round_obj.status = 'ended'
+                round_obj.ended_at = timezone.now()
+                round_obj.save(update_fields=['winner', 'status', 'ended_at'])
+                room.status = 'ended'
+                room.save(update_fields=['status'])
+                flat_card = [
+                    value for row in cards[winning_member.player_id].arrangement for value in row
+                ]
+                winner_event = {
+                    'winnerId': str(winning_member.player_id),
+                    'winnerName': winning_member.player.name,
+                    'winningLine': {
+                        'line_type': line_type,
+                        'line_identifier': identifier,
+                        'numbers': [flat_card[index] for index in cells],
+                    },
+                }
+    except IntegrityError:
+        return JsonResponse(
+            {'error': 'Another player called a number at the same time. Refresh and try again.'},
+            status=409,
+        )
+
+    broadcast(room, {
+        'type': 'number_announced',
+        'roundId': str(round_obj.id),
+        'number': number,
+        'history': announced,
+    })
+    if winner_event:
+        broadcast(room, {'type': 'winner_declared', 'roundId': str(round_obj.id), **winner_event})
     return JsonResponse(room_snapshot(room, player))
 
 
@@ -280,39 +411,15 @@ def leave_room(request, key):
 @require_http_methods(['POST'])
 def rematch(request, key):
     player = get_player(request)
-    room = Room.objects.select_related('host').filter(key=key.upper()).first()
-    if not player or not room or room.host_id != player.id:
-        return JsonResponse({'error': 'Only the host can start a rematch'}, status=403)
-    room.status = 'waiting'
-    room.save(update_fields=['status'])
-    round_obj, sequence = create_round(room)
-    broadcast(room, {'type': 'rematch_started', 'roundId': str(round_obj.id), 'countdown': 3})
-    return JsonResponse(room_snapshot(room, player))
-
-
-@csrf_exempt
-@require_http_methods(['POST'])
-def announce_number(request, key):
-    player = get_player(request)
     room = Room.objects.filter(key=key.upper()).first()
-    if not player or not room or room.host_id != player.id:
-        return JsonResponse({'error': 'Only the host can announce numbers'}, status=403)
-    round_obj = room.rounds.filter(status='active').order_by('-started_at').first()
-    if not round_obj:
-        return JsonResponse({'error': 'There is no active round'}, status=400)
-    existing_count = round_obj.announcements.count()
-    sequence = round_obj.announcement_sequence or list(range(1, 76))
-    if existing_count >= len(sequence):
-        return JsonResponse(room_snapshot(room, player))
-    number = sequence[existing_count]
+    if not player or not room:
+        return JsonResponse({'error': 'Only the host can start a rematch'}, status=403)
     with transaction.atomic():
-        announcement, created = BingoAnnouncement.objects.get_or_create(
-            round=round_obj, number=number, order=existing_count,
-            defaults={'announced_at': timezone.now()}
-        )
-        if created:
-            round_obj.announcement_position = existing_count
-            round_obj.save(update_fields=['announcement_position'])
-    broadcast(room, {'type': 'number_announced', 'roundId': str(round_obj.id),
-                     'number': number, 'history': list(round_obj.announcements.values_list('number', flat=True))})
+        room = Room.objects.select_for_update().get(pk=room.pk)
+        if room.host_id != player.id:
+            return JsonResponse({'error': 'Only the host can start a rematch'}, status=403)
+        room.status = 'waiting'
+        room.save(update_fields=['status'])
+        round_obj = create_round(room)
+    broadcast(room, {'type': 'rematch_started', 'roundId': str(round_obj.id), 'countdown': 3})
     return JsonResponse(room_snapshot(room, player))

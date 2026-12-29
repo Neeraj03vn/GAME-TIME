@@ -11,5 +11,4 @@ urlpatterns = [
     path('rooms/<str:key>/leave/', views.leave_room),
     path('rooms/<str:key>/rematch/', views.rematch),
     path('rooms/<str:key>/select/', views.select_number),
-    path('rooms/<str:key>/announce/', views.announce_number),
 ]

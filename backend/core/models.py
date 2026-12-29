@@ -67,8 +67,11 @@ class BingoAnnouncement(models.Model):
     announced_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
-        unique_together = ('round', 'number', 'order')
         ordering = ('order',)
+        constraints = [
+            models.UniqueConstraint(fields=('round', 'number'), name='uniq_round_call_number'),
+            models.UniqueConstraint(fields=('round', 'order'), name='uniq_round_call_order'),
+        ]
 
 
 class BingoSelection(models.Model):

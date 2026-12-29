@@ -9,10 +9,10 @@ A real-time multiplayer gaming website built with React, Django Channels, Postgr
 - Private room creation, key joining, room-name search, and invitation URLs
 - Real-time lobby via Django Channels WebSockets
 - Host start/rematch controls and host transfer
-- Independent 75-number BINGO cards
-- Shared backend-generated announcement sequence
-- Backend validation for selections and completed lines
-- Five-line winner detection and game-end screen
+- Independent shuffled 1–25 BINGO cards for every player
+- Player-driven number calling synchronized through the backend
+- Shared called-number markings and announcement history
+- Server-validated first-line winner detection and game-end screen
 - PostgreSQL and Redis Docker Compose services
 - SQLite development fallback
 
@@ -34,7 +34,10 @@ python manage.py migrate
 python -m daphne -b 127.0.0.1 -p 8008 config.asgi:application
 ```
 
-Open `http://127.0.0.1:5177`.
+Open `http://127.0.0.1:5177`. Each player gets a different shuffled board
+containing 1-25. Any player can call an unannounced number by selecting it;
+the server broadcasts and marks it on every board. The first player to
+complete a row, column, or diagonal wins.
 
 ## Production deployment
 

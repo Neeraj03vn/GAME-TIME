@@ -8,10 +8,20 @@ const API = (
 ).replace(/\/+$/, '')
 
 type Session = { token: string; player: { id: string; name: string } }
+type WinningLine = { line_type: 'row' | 'column' | 'diagonal'; line_identifier: number; numbers: number[] }
 type RoomState = {
   room: { name: string; key: string; game: string; status: string; maxPlayers: number; hostId: string }
   players: Array<{ id: string; name: string; host: boolean; connected: boolean }>
-  round?: { id: string; number: number; status: string; winnerId?: string; currentNumber?: number; history: number[] }
+  round?: {
+    id: string
+    number: number
+    status: string
+    winnerId?: string
+    winnerName?: string
+    winningLine?: WinningLine | null
+    currentNumber?: number
+    history: number[]
+  }
   self?: { card: (number|string)[][]; selections: number[]; lines: Array<{ line_type: string; line_identifier: number }>; lineCount: number }
   standings?: Array<{ id: string; name: string; lineCount: number }>
 }
@@ -130,10 +140,10 @@ function Home() {
           <div className="section-heading"><div><span>GAMES</span><h2>Choose a game</h2></div></div>
           <article className="game-card">
             <div className="game-visual"><div className="mini-card">{['B','I','N','G','O'].map((letter,i)=><b key={letter} className={i===2?'free':''}>{i===2?'★':letter}</b>)}</div></div>
-            <div className="game-info"><div className="live-label">MULTIPLAYER</div><h3>BINGO</h3><p>Complete five unique lines before your friends. Fast, social, and full of surprises.</p><button className="button primary" onClick={() => setModal('create')}>Play Now</button></div>
+            <div className="game-info"><div className="live-label">MULTIPLAYER</div><h3>BINGO</h3><p>Call numbers and complete a row, column, or diagonal before your friends.</p><button className="button primary" onClick={() => setModal('create')}>Play Now</button></div>
           </article>
         </section>
-        <section id="how" className="how-section"><span>HOW TO PLAY</span><h2>Three steps. One winner.</h2><div className="steps"><div><b>1</b><h3>Create or join</h3><p>Start a private room and share the key.</p></div><div><b>2</b><h3>Mark your card</h3><p>Select only numbers that are announced and on your card.</p></div><div><b>3</b><h3>Complete five lines</h3><p>The first player to five unique lines wins.</p></div></div></section>
+        <section id="how" className="how-section"><span>HOW TO PLAY</span><h2>Three steps. One winner.</h2><div className="steps"><div><b>1</b><h3>Create or join</h3><p>Start a private room and share the key.</p></div><div><b>2</b><h3>Call a number</h3><p>Select an uncalled number on your own board to announce it to everyone.</p></div><div><b>3</b><h3>Complete a line</h3><p>The first player to complete a row, column, or diagonal wins.</p></div></div></section>
       </main>
       {modal && <div className="modal-backdrop" onMouseDown={() => setModal(null)}><div className="modal" onMouseDown={e=>e.stopPropagation()}>
         <button className="modal-close" onClick={()=>setModal(null)}>×</button>
@@ -253,14 +263,6 @@ function RoomPage() {
     }
   }, [key, session?.token])
 
-  useEffect(() => {
-    if (!session || !state || state.room.hostId !== session.player.id || state.room.status !== 'playing' || state.round?.status !== 'active') return
-    const interval = window.setInterval(async () => {
-      try { await api(`/rooms/${key}/announce/`, session, 'POST') } catch {}
-    }, 5000)
-    return () => clearInterval(interval)
-  }, [state?.room.status, state?.room.hostId, state?.round?.status])
-
   if (!session) return <div className="loading">Starting your player session…</div>
   if (!state) return <div className="loading">{error || 'Loading room…'}</div>
 
@@ -281,13 +283,32 @@ function RoomPage() {
   const rematch = async () => { try { setCountdown(3); setState(await api(`/rooms/${key}/rematch/`, session, 'POST')) } catch(e) { setCountdown(null); setError((e as Error).message) } }
   const selectNumber = async (number:number) => {
     if (!state.round) return
-    try { setState(await api(`/rooms/${key}/select/`, session, 'POST', {roundId: state.round.id, number})) } catch(e) { setError((e as Error).message) }
+    try {
+      const nextState = await api(`/rooms/${key}/select/`, session, 'POST', {
+        roundId: state.round.id,
+        number,
+        expectedOrder: state.round.history.length,
+      })
+      setError('')
+      setState(nextState)
+    } catch(e) {
+      setError((e as Error).message)
+      void refresh()
+    }
   }
 
   if (state.round?.status === 'ended') {
-    const winner = state.standings?.find(p=>p.id===state.round?.winnerId)?.name || 'Player'
+    const winner = state.round.winnerName || state.standings?.find(p=>p.id===state.round?.winnerId)?.name || 'Player'
+    const line = state.round.winningLine
+    const lineLabel = line
+      ? line.line_type === 'row'
+        ? `row ${line.line_identifier + 1}`
+        : line.line_type === 'column'
+          ? `column ${line.line_identifier + 1}`
+          : line.line_identifier === 0 ? 'top-left diagonal' : 'top-right diagonal'
+      : 'a straight line'
     const won = state.round.winnerId === session.player.id
-    return <><div className="page game-page"><Header sessionName={session.player.name}/><main className="result-screen"><div className="result-card"><div className="trophy">★</div><h1>{won?'BINGO! YOU WON!':'GAME OVER!'}</h1>{!won&&<h2>{winner} WON!</h2>}<p>{state.self?.lineCount || 0}/5 Lines Completed</p><div className="result-actions"><button className="button primary" onClick={rematch} disabled={!isHost}>{isHost?'Play Again':'Waiting for host'}</button><button className="button secondary" onClick={leave}>Exit Lobby</button></div></div></main></div>{countdown !== null&&<div className="countdown-overlay"><span>GET READY</span><b>{countdown}</b></div>}</>
+    return <><div className="page game-page"><Header sessionName={session.player.name}/><main className="result-screen"><div className="result-card"><div className="trophy">★</div><h1>{won?'BINGO! YOU WON!':'GAME OVER!'}</h1>{!won&&<h2>{winner} WON!</h2>}<p>Winning {lineLabel}{line ? `: ${line.numbers.join(' · ')}` : ''}</p><div className="result-actions"><button className="button primary" onClick={rematch} disabled={!isHost}>{isHost?'Play Again':'Waiting for host'}</button><button className="button secondary" onClick={leave}>Exit Lobby</button></div></div></main></div>{countdown !== null&&<div className="countdown-overlay"><span>GET READY</span><b>{countdown}</b></div>}</>
   }
 
   if (state.room.status === 'waiting') return (
@@ -309,10 +330,9 @@ function RoomPage() {
   const tubeNumbers = history.slice(-10).reverse()
   const card = state.self?.card || []
   const selections = new Set(state.self?.selections || [])
-  const lineCount = state.self?.lineCount ?? 0
   return (
     <><div className="page game-page"><Header sessionName={session.player.name}/>
-      <main className="game-layout"><aside className="game-side"><div><span>ROUND STATUS</span><h2>{state.room.name}</h2></div><div className="standings"><h3>Standings</h3>{state.standings?.map(p=><div key={p.id}><span>{p.name}</span><b>{p.lineCount}/5</b></div>)}</div><button className="button danger" onClick={leave}><LogOut size={16}/> Leave Game</button></aside>
+      <main className="game-layout"><aside className="game-side"><div><span>ROUND STATUS</span><h2>{state.room.name}</h2></div><div className="standings"><h3>Standings</h3>{state.standings?.map(p=><div key={p.id}><span>{p.name}</span><b>{p.lineCount?'BINGO':'Playing'}</b></div>)}</div><button className="button danger" onClick={leave}><LogOut size={16}/> Leave Game</button></aside>
         <section className="game-center"><div className="announcement"><span>ANNOUNCED NUMBER</span>
           <div className="number-tube" role="img" aria-label={tubeNumbers.length ? `Latest called number ${tubeNumbers[0]}; recent numbers ${tubeNumbers.join(', ')}` : 'No numbers called yet'}>
             {tubeNumbers.length === 0 && <span className="tube-empty">Waiting for the first number…</span>}
@@ -338,13 +358,13 @@ function RoomPage() {
                 (line.line_type==='column' && line.line_identifier===c) ||
                 (line.line_type==='diagonal' && ((line.line_identifier===0&&r===c)||(line.line_identifier===1&&r+c===4)))
               )
-              return <button key={`${r}-${c}`} className={`bingo-cell ${value==='FREE'?'free':''} ${called?'called':''} ${selected?'selected':''} ${completed?'completed':''}`} disabled={value==='FREE'||selected||!history.includes(value as number)} onClick={()=>typeof value==='number'&&selectNumber(value)}>{value==='FREE'?'★':value}</button>
+              return <button key={`${r}-${c}`} className={`bingo-cell ${value==='FREE'?'free':''} ${called?'called':''} ${selected?'selected':''} ${completed?'completed':''}`} disabled={value==='FREE'||typeof value!=='number'||called||state.round?.status!=='active'} onClick={()=>typeof value==='number'&&!called&&selectNumber(value)}>{value==='FREE'?'★':value}</button>
             }))}
           </div>
           <div className="progress">
-            <div className="progress-label"><span>Winning progress</span><b>{lineCount}/5 lines</b></div>
-            <div className="progress-track" role="progressbar" aria-label="Winning progress" aria-valuemin={0} aria-valuemax={5} aria-valuenow={Math.min(lineCount, 5)}>
-              <span className="progress-fill" style={{width: `${Math.min(lineCount, 5) * 20}%`}}/>
+            <div className="progress-label"><span>Numbers called</span><b>{history.length}/25</b></div>
+            <div className="progress-track" role="progressbar" aria-label="Numbers called" aria-valuemin={0} aria-valuemax={25} aria-valuenow={history.length}>
+              <span className="progress-fill" style={{width: `${Math.min(history.length, 25) * 4}%`}}/>
             </div>
           </div>
         </section>
