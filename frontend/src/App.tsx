@@ -2,7 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { BrowserRouter, Link, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { Copy, Gamepad2, LogOut, Plus, Search, Users, Wifi, WifiOff } from 'lucide-react'
 
-const API = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '')
+const API = (
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.PROD ? 'https://gametime-r4hq.onrender.com/api' : '/api')
+).replace(/\/+$/, '')
 
 type Session = { token: string; player: { id: string; name: string } }
 type RoomState = {
