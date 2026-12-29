@@ -36,6 +36,15 @@ python -m daphne -b 127.0.0.1 -p 8008 config.asgi:application
 
 Open `http://127.0.0.1:5177`.
 
+## Production deployment
+
+The frontend and Django backend must both be deployed. Configure the frontend's
+`VITE_API_URL` build environment variable to the backend API URL, including
+`/api` (for example, `https://<your-backend>.onrender.com/api`), then rebuild
+and redeploy the frontend. The frontend uses that backend host for both HTTP
+requests and room WebSockets. Leaving it unset uses `/api`, which only works
+when the frontend host also proxies `/api` and `/ws` to Django.
+
 ## PostgreSQL and Redis
 
 ```powershell

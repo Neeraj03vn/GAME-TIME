@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { BrowserRouter, Link, Route, Routes, useNavigate, useParams } from 'react-router-dom'
 import { Copy, Gamepad2, LogOut, Plus, Search, Users, Wifi, WifiOff } from 'lucide-react'
 
-const API = '/api'
+const API = (import.meta.env.VITE_API_URL || '/api').replace(/\/+$/, '')
 
 type Session = { token: string; player: { id: string; name: string } }
 type RoomState = {
@@ -24,8 +24,26 @@ async function api(path: string, session: Session, method = 'GET', body?: object
     headers: { 'Content-Type': 'application/json', 'X-Player-Token': session.token },
     body: body ? JSON.stringify(body) : undefined,
   })
-  const data = await response.json()
-  if (!response.ok) throw new Error(data.error || 'Request failed')
+  const data = await parseApiResponse(response)
+  return data
+}
+
+async function parseApiResponse(response: Response) {
+  const text = await response.text()
+  let data
+  try {
+    data = text ? JSON.parse(text) : null
+  } catch {
+    const detail = text.trim()
+    if (response.status === 404 && !response.headers.get('content-type')?.includes('application/json')) {
+      throw new Error('API route not found. Set VITE_API_URL to the Django backend URL ending in /api.')
+    }
+    throw new Error(response.ok
+      ? `The server returned an invalid response (HTTP ${response.status}).`
+      : `Request failed (HTTP ${response.status})${detail ? `: ${detail.slice(0, 160)}` : ''}`)
+  }
+  if (!response.ok) throw new Error(data?.error || `Request failed (HTTP ${response.status})`)
+  if (data === null) throw new Error(`The server returned an empty response (HTTP ${response.status}).`)
   return data
 }
 
@@ -57,7 +75,8 @@ function Home() {
     if (!session) {
       const guestName = `Guest${Math.floor(1000 + Math.random()*9000)}`
       fetch(`${API}/players/session/`, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({name:guestName}) })
-        .then(r => r.json()).then(data => { localStorage.setItem('fun-games-session', JSON.stringify(data)); setSession(data); setName(data.player.name) })
+        .then(parseApiResponse).then(data => { localStorage.setItem('fun-games-session', JSON.stringify(data)); setSession(data); setName(data.player.name) })
+        .catch(e => setError((e as Error).message))
     } else setName(session.player.name)
   }, [])
 
@@ -70,8 +89,11 @@ function Home() {
   useEffect(() => { if (modal === 'join' && session) searchRooms() }, [modal])
 
   const createRoom = async () => {
-    if (!session) return
     setError('')
+    if (!session) {
+      setError('Your player session is unavailable. Check the backend connection and reload the page.')
+      return
+    }
     try {
       const data = await api('/rooms/', session, 'POST', {name: roomName, maxPlayers, hostName:name})
       navigate(`/room/${data.room.room.key}`)
@@ -149,11 +171,12 @@ function RoomPage() {
     if (session) return
     const guestName = `Guest${Math.floor(1000 + Math.random()*9000)}`
     fetch(`${API}/players/session/`, { method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({name:guestName}) })
-      .then(r => r.json()).then(data => {
+      .then(parseApiResponse).then(data => {
         localStorage.setItem('fun-games-session', JSON.stringify(data))
         setSession(data)
         setJoinName(data.player.name)
       })
+      .catch(e => setError((e as Error).message))
   }, [])
 
   useEffect(() => {
@@ -198,7 +221,11 @@ function RoomPage() {
 
     const connect = () => {
       if (disposed) return
-      socket = new WebSocket(`${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws/rooms/${key}/?token=${encodeURIComponent(session.token)}`)
+      const socketUrl = new URL(API, location.origin)
+      socketUrl.protocol = socketUrl.protocol === 'https:' ? 'wss:' : 'ws:'
+      socketUrl.pathname = `/ws/rooms/${encodeURIComponent(key || '')}/`
+      socketUrl.searchParams.set('token', session.token)
+      socket = new WebSocket(socketUrl)
       socketRef.current = socket
       socket.onopen = () => setConnected(true)
       socket.onclose = () => {
