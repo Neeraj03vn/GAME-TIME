@@ -43,6 +43,33 @@
   border-bottom-color: rgba(255, 255, 255, 0.12);
 }
 
+.standings > .turn-active {
+  color: #71d8f5;
+  font-weight: 800;
+}
+
+.turn-badge {
+  padding: 2px 6px;
+  border: 1px solid rgba(113, 216, 245, 0.65);
+  border-radius: 999px;
+  color: #71d8f5;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+}
+
+.turn-message {
+  min-height: 22px;
+  margin: 0 auto 8px;
+  color: #e6cafa;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.turn-message.your-turn {
+  color: #71d8f5;
+  text-shadow: 0 0 12px rgba(54, 205, 235, 0.45);
+}
+
 .game-side .button.danger {
   color: #f7f2ff;
   background: linear-gradient(110deg, #e91ead, #a94bea);
@@ -62,6 +89,14 @@
 
 .announcement > span {
   color: #e6cafa;
+}
+
+.announcement > .announcement-pending {
+  display: block;
+  margin-top: 5px;
+  color: #71d8f5;
+  font-size: 13px;
+  letter-spacing: 0.02em;
 }
 
 .number-tube {
@@ -172,7 +207,7 @@
     0 0 22px rgba(54, 205, 235, 0.65),
     0 0 34px rgba(233, 30, 173, 0.38),
     inset 0 3px 8px rgba(255, 255, 255, 0.9);
-  animation: latest-ball-travel 1.15s cubic-bezier(0.16, 0.84, 0.34, 1) both;
+  animation: latest-ball-travel 650ms cubic-bezier(0.16, 0.84, 0.34, 1) both;
 }
 
 @keyframes latest-ball-travel {
@@ -307,6 +342,26 @@
   gap: 12px;
   color: #e6cafa;
   font-size: 13px;
+}
+
+.calls-count {
+  justify-self: end;
+  color: rgba(230, 202, 250, 0.72);
+  font-size: 12px;
+}
+
+.result-standings {
+  display: grid;
+  width: min(100%, 360px);
+  gap: 8px;
+  margin: 20px auto;
+  text-align: left;
+}
+
+.result-standings > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
 }
 
 .progress-label b {

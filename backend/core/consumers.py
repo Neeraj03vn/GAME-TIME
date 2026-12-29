@@ -1,12 +1,18 @@
 import asyncio
 import hashlib
+import math
 
 from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from channels.db import database_sync_to_async
 from django.utils import timezone
 
 from .models import Player, Room, RoomMembership
-from .views import room_snapshot
+from .views import (
+    advance_countdown,
+    handle_player_disconnect,
+    handle_player_reconnect,
+    room_snapshot,
+)
 
 
 class RoomConsumer(AsyncJsonWebsocketConsumer):
@@ -37,6 +43,7 @@ class RoomConsumer(AsyncJsonWebsocketConsumer):
         await self.accept()
         snapshot = await database_sync_to_async(room_snapshot)(self.room, self.player)
         await self.send_json({'type': 'state_snapshot', 'payload': snapshot})
+        await database_sync_to_async(handle_player_reconnect)(self.room_key)
         await self.channel_layer.group_send(self.group_name, {
             'type': 'room_event',
             'event': {'type': 'player_reconnected', 'playerId': str(self.player.id), 'playerName': self.player.name},
@@ -61,6 +68,7 @@ class RoomConsumer(AsyncJsonWebsocketConsumer):
             await database_sync_to_async(RoomMembership.objects.filter(room=self.room, player=self.player).update)(
                 connected=False
             )
+            await database_sync_to_async(handle_player_disconnect)(self.room_key, self.player.id)
             await self.channel_layer.group_send(self.group_name, {
                 'type': 'room_event',
                 'event': {'type': 'player_disconnected', 'playerId': str(self.player.id), 'playerName': self.player.name},
@@ -76,3 +84,40 @@ class RoomConsumer(AsyncJsonWebsocketConsumer):
 
     async def room_event(self, event):
         await self.send_json(event)
+        game_event = event.get('event', {})
+        if (
+            game_event.get('type') == 'countdown_started'
+            and self.room.host_id == self.player.id
+        ):
+            current_task = getattr(self, 'countdown_task', None)
+            if current_task and not current_task.done():
+                current_task.cancel()
+            self.countdown_task = asyncio.create_task(
+                self._broadcast_countdown_updates(
+                    game_event['roundId'],
+                    game_event['countdownEndsAt'],
+                )
+            )
+
+    async def _broadcast_countdown_updates(self, round_id, countdown_ends_at):
+        remaining = math.ceil((countdown_ends_at - timezone.now().timestamp() * 1000) / 1000)
+        while remaining > 0:
+            await asyncio.sleep(0.1)
+            next_remaining = max(
+                0,
+                math.ceil((countdown_ends_at - timezone.now().timestamp() * 1000) / 1000),
+            )
+            if next_remaining != remaining:
+                await self.channel_layer.group_send(self.group_name, {
+                    'type': 'room_event',
+                    'event': {
+                        'type': 'countdown_updated',
+                        'roundId': round_id,
+                        'secondsRemaining': next_remaining,
+                    },
+                })
+                remaining = next_remaining
+        await database_sync_to_async(advance_countdown)(
+            self.room_key,
+            round_id,
+        )

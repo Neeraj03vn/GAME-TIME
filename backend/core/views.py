@@ -4,6 +4,7 @@ import secrets
 import string
 import random
 import uuid
+from datetime import timedelta
 from django.db import IntegrityError, transaction
 from django.http import JsonResponse
 from django.utils import timezone
@@ -34,7 +35,7 @@ def line_cell_indexes(line_type, identifier):
 
 
 def room_snapshot(room, player=None):
-    round_obj = room.rounds.order_by('-started_at').first()
+    round_obj = room.rounds.select_related('active_player').order_by('-round_number', '-started_at').first()
     memberships = list(room.memberships.select_related('player').filter(left_at=None))
     players = [{
         'id': str(m.player_id), 'name': m.player.name, 'host': room.host_id == m.player_id,
@@ -49,8 +50,12 @@ def room_snapshot(room, player=None):
         announcements = list(round_obj.announcements.order_by('order').values_list('number', flat=True))
         winner_line = None
         winner_name = None
+        winner_points = 0
         if round_obj.winner_id:
             winner_name = round_obj.winner.name
+            winner_points = CompletedWinningLine.objects.filter(
+                round=round_obj, player_id=round_obj.winner_id
+            ).count()
             completed_line = CompletedWinningLine.objects.filter(
                 round=round_obj, player_id=round_obj.winner_id
             ).order_by('id').first()
@@ -71,20 +76,34 @@ def room_snapshot(room, player=None):
             'status': round_obj.status,
             'winnerId': str(round_obj.winner_id) if round_obj.winner_id else None,
             'winnerName': winner_name,
+            'winnerLineCount': winner_points,
+            'winnerPoints': winner_points,
             'winningLine': winner_line,
             'currentNumber': announcements[-1] if announcements else None,
             'history': announcements,
+            'activePlayerId': str(round_obj.active_player_id) if round_obj.active_player_id else None,
+            'activePlayerName': round_obj.active_player.name if round_obj.active_player_id else None,
+            'turnPosition': round_obj.turn_position,
+            'countdownEndsAt': int(round_obj.countdown_ends_at.timestamp() * 1000)
+                if round_obj.countdown_ends_at else None,
+            'serverNow': int(timezone.now().timestamp() * 1000)
+                if round_obj.status == 'countdown' else None,
         }
         if player:
             card = BingoCard.objects.filter(round=round_obj, player=player).first()
             selections = set(BingoSelection.objects.filter(round=round_obj, player=player).values_list('number', flat=True))
             lines = list(CompletedWinningLine.objects.filter(round=round_obj, player=player).values('line_type', 'line_identifier'))
-            data['self'] = {'card': card.arrangement if card else None, 'selections': list(selections),
-                            'lines': lines, 'lineCount': len(lines)}
+            data['self'] = {'id': str(player.id), 'card': card.arrangement if card else None, 'selections': list(selections),
+                            'lines': lines, 'lineCount': len(lines), 'points': len(lines)}
         standings = []
         for m in memberships:
             count = CompletedWinningLine.objects.filter(round=round_obj, player=m.player).count()
-            standings.append({'id': str(m.player_id), 'name': m.player.name, 'lineCount': count})
+            standings.append({
+                'id': str(m.player_id),
+                'name': m.player.name,
+                'lineCount': count,
+                'points': count,
+            })
         data['standings'] = standings
     return data
 
@@ -193,12 +212,95 @@ def generate_card(used_arrangements=None):
             return [numbers[index:index + 5] for index in range(0, 25, 5)]
 
 
+def _connected_turn_members(room):
+    return {
+        str(membership.player_id): membership
+        for membership in room.memberships.filter(left_at=None, connected=True).select_related('player')
+    }
+
+
+def _choose_next_connected_player(round_obj, room):
+    turn_order = round_obj.turn_order
+    update_fields = ['active_player']
+    if not turn_order:
+        turn_order = [
+            str(player_id)
+            for player_id in room.memberships.filter(left_at=None)
+            .order_by('joined_at', 'player_id')
+            .values_list('player_id', flat=True)
+        ]
+        round_obj.turn_order = turn_order
+        update_fields.append('turn_order')
+    connected = _connected_turn_members(room)
+    if not turn_order or not connected:
+        round_obj.active_player = None
+        round_obj.save(update_fields=update_fields)
+        return None
+
+    if round_obj.turn_position is None:
+        eligible_positions = [
+            index for index, player_id in enumerate(turn_order)
+            if player_id in connected
+        ]
+        if not eligible_positions:
+            round_obj.active_player = None
+            round_obj.save(update_fields=update_fields)
+            return None
+        next_position = random.choice(eligible_positions)
+    else:
+        next_position = next(
+            (
+                (round_obj.turn_position + offset) % len(turn_order)
+                for offset in range(1, len(turn_order) + 1)
+                if turn_order[(round_obj.turn_position + offset) % len(turn_order)] in connected
+            ),
+            None,
+        )
+    if next_position is None:
+        round_obj.active_player = None
+        round_obj.save(update_fields=update_fields)
+        return None
+
+    membership = connected[turn_order[next_position]]
+    round_obj.active_player = membership.player
+    round_obj.turn_position = next_position
+    round_obj.save(update_fields=update_fields + ['turn_position'])
+    return membership.player
+
+
+def _turn_payload(round_obj, event_type):
+    return {
+        'type': event_type,
+        'roundId': str(round_obj.id),
+        'roundStatus': round_obj.status,
+        'activePlayerId': str(round_obj.active_player_id) if round_obj.active_player_id else None,
+        'activePlayerName': round_obj.active_player.name if round_obj.active_player_id else None,
+        'turnPosition': round_obj.turn_position,
+    }
+
+
+def _countdown_payload(round_obj):
+    return {
+        'type': 'countdown_started',
+        'roundId': str(round_obj.id),
+        'countdownEndsAt': int(round_obj.countdown_ends_at.timestamp() * 1000),
+        'serverNow': int(timezone.now().timestamp() * 1000),
+    }
+
+
 def create_round(room):
     number = room.rounds.count() + 1
-    round_obj = GameRound.objects.create(room=room, round_number=number, status='active')
+    round_obj = GameRound.objects.create(
+        room=room,
+        round_number=number,
+        status='countdown',
+        countdown_ends_at=timezone.now() + timedelta(seconds=3),
+    )
     room.status = 'playing'
     room.save(update_fields=['status'])
     memberships = room.memberships.filter(left_at=None).order_by('joined_at', 'player_id')
+    round_obj.turn_order = [str(membership.player_id) for membership in memberships]
+    round_obj.save(update_fields=['turn_order'])
     used_arrangements = set()
     for membership in memberships:
         BingoCard.objects.create(
@@ -226,8 +328,56 @@ def start_game(request, key):
         if connected < 2:
             return JsonResponse({'error': 'At least two connected players are required'}, status=400)
         round_obj = create_round(room)
-    broadcast(room, {'type': 'game_started', 'roundId': str(round_obj.id), 'countdown': 3})
+    broadcast(room, _countdown_payload(round_obj))
     return JsonResponse(room_snapshot(room, player))
+
+
+@csrf_exempt
+@require_http_methods(['POST'])
+def begin_game(request, key):
+    player = get_player(request)
+    if not player:
+        return JsonResponse({'error': 'Invalid or missing player session'}, status=401)
+    try:
+        body = json.loads(request.body or '{}')
+        round_id = uuid.UUID(str(body.get('roundId')))
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError, TypeError, AttributeError):
+        return JsonResponse({'error': 'Invalid round'}, status=400)
+    if not RoomMembership.objects.filter(
+        room__key=key.upper(), player=player, left_at=None
+    ).exists():
+        return JsonResponse({'error': 'Player is not a member of this room'}, status=403)
+    event = advance_countdown(key, round_id)
+    if event is None:
+        return JsonResponse({'error': 'There is no round to start'}, status=400)
+    return JsonResponse(event)
+
+
+def advance_countdown(room_key_value, round_id):
+    with transaction.atomic():
+        room = Room.objects.select_for_update().filter(key=room_key_value.upper()).first()
+        if not room:
+            return None
+        round_obj = GameRound.objects.select_for_update().filter(
+            room=room, id=round_id
+        ).first()
+        if not round_obj:
+            return None
+        if round_obj.status == 'countdown':
+            if not round_obj.countdown_ends_at or timezone.now() < round_obj.countdown_ends_at:
+                return {'type': 'countdown_wait'}
+            round_obj.status = 'active'
+            round_obj.save(update_fields=['status'])
+            _choose_next_connected_player(round_obj, room)
+            event = _turn_payload(round_obj, 'countdown_completed')
+            should_broadcast = True
+        elif round_obj.status == 'active':
+            return _turn_payload(round_obj, 'turn_changed')
+        else:
+            return None
+    if should_broadcast:
+        broadcast(room, event)
+    return event
 
 
 def completed_lines(card, selections):
@@ -285,11 +435,16 @@ def select_number(request, key):
             )
             if not any(member.player_id == player.id for member in memberships):
                 return JsonResponse({'error': 'Player is not a member of this room'}, status=403)
+            connected_member = next(member for member in memberships if member.player_id == player.id)
+            if not connected_member.connected:
+                return JsonResponse({'error': 'Reconnect before calling a number'}, status=403)
             round_obj = GameRound.objects.select_for_update().filter(
                 id=round_id, room=room, status='active'
             ).first()
             if not round_obj or round_obj.winner_id:
                 return JsonResponse({'error': 'This round is no longer active'}, status=400)
+            if round_obj.active_player_id != player.id:
+                return JsonResponse({'error': 'It is not your turn to call a number'}, status=403)
 
             cards = {
                 card.player_id: card
@@ -332,24 +487,37 @@ def select_number(request, key):
 
             announced_set = set(announced)
             winner_candidate = None
+            line_records = []
+            player_progress = []
             for member in memberships:
                 card = cards[member.player_id]
                 completed = completed_lines(card.arrangement, announced_set)
-                new_lines = []
-                for (identifier, line_type), cells in completed.items():
-                    _, created = CompletedWinningLine.objects.get_or_create(
+                line_records.extend(
+                    CompletedWinningLine(
                         round=round_obj,
                         player=member.player,
                         line_type=line_type,
                         line_identifier=identifier,
                     )
-                    if created:
-                        new_lines.append((line_type, identifier, cells))
-                if winner_candidate is None and new_lines:
-                    winner_candidate = (member, new_lines[0])
+                    for identifier, line_type in completed
+                )
+                player_progress.append({
+                    'id': str(member.player_id),
+                    'lineCount': len(completed),
+                    'points': len(completed),
+                    'lines': [
+                        {'line_type': line_type, 'line_identifier': identifier}
+                        for identifier, line_type in completed
+                    ],
+                })
+                if winner_candidate is None and len(completed) >= 5:
+                    (identifier, line_type), cells = next(iter(completed.items()))
+                    winner_candidate = (member, line_type, identifier, cells, len(completed))
+
+            CompletedWinningLine.objects.bulk_create(line_records, ignore_conflicts=True)
 
             if winner_candidate:
-                winning_member, (line_type, identifier, cells) = winner_candidate
+                winning_member, line_type, identifier, cells, line_count = winner_candidate
                 round_obj.winner = winning_member.player
                 round_obj.status = 'ended'
                 round_obj.ended_at = timezone.now()
@@ -362,27 +530,76 @@ def select_number(request, key):
                 winner_event = {
                     'winnerId': str(winning_member.player_id),
                     'winnerName': winning_member.player.name,
+                    'winnerLineCount': line_count,
+                    'winnerPoints': line_count,
                     'winningLine': {
                         'line_type': line_type,
                         'line_identifier': identifier,
                         'numbers': [flat_card[index] for index in cells],
                     },
                 }
+                round_obj.active_player = None
+                round_obj.save(update_fields=['active_player'])
+            else:
+                _choose_next_connected_player(round_obj, room)
     except IntegrityError:
         return JsonResponse(
             {'error': 'Another player called a number at the same time. Refresh and try again.'},
             status=409,
         )
 
-    broadcast(room, {
+    event = {
         'type': 'number_announced',
         'roundId': str(round_obj.id),
         'number': number,
         'history': announced,
-    })
+        'players': player_progress,
+        'roundStatus': round_obj.status,
+        'activePlayerId': str(round_obj.active_player_id) if round_obj.active_player_id else None,
+        'activePlayerName': round_obj.active_player.name if round_obj.active_player_id else None,
+        'turnPosition': round_obj.turn_position,
+    }
     if winner_event:
-        broadcast(room, {'type': 'winner_declared', 'roundId': str(round_obj.id), **winner_event})
-    return JsonResponse(room_snapshot(room, player))
+        event.update(winner_event)
+    broadcast(room, event)
+    return JsonResponse(event)
+
+
+def handle_player_disconnect(room_key_value, player_id):
+    event = None
+    with transaction.atomic():
+        room = Room.objects.select_for_update().filter(key=room_key_value.upper()).first()
+        if not room:
+            return
+        round_obj = GameRound.objects.select_for_update().filter(
+            room=room, status='active'
+        ).order_by('-round_number', '-started_at').first()
+        if not round_obj or round_obj.active_player_id != player_id:
+            return
+        active_player = _choose_next_connected_player(round_obj, room)
+        event = _turn_payload(
+            round_obj,
+            'turn_changed' if active_player else 'waiting_for_players',
+        )
+    broadcast(room, event)
+
+
+def handle_player_reconnect(room_key_value):
+    event = None
+    with transaction.atomic():
+        room = Room.objects.select_for_update().filter(key=room_key_value.upper()).first()
+        if not room:
+            return
+        round_obj = GameRound.objects.select_for_update().filter(
+            room=room, status='active'
+        ).order_by('-round_number', '-started_at').first()
+        if not round_obj or round_obj.active_player_id:
+            return
+        active_player = _choose_next_connected_player(round_obj, room)
+        if active_player:
+            event = _turn_payload(round_obj, 'turn_changed')
+    if event:
+        broadcast(room, event)
 
 
 @csrf_exempt
@@ -403,6 +620,7 @@ def leave_room(request, key):
         if not room.host_id:
             room.status = 'closed'
         room.save(update_fields=['host', 'status'])
+    handle_player_disconnect(room.key, player.id)
     broadcast(room, {'type': 'player_left', 'playerId': str(player.id), 'hostId': str(room.host_id) if room.host_id else None})
     return JsonResponse({'status': 'left'})
 
@@ -421,5 +639,5 @@ def rematch(request, key):
         room.status = 'waiting'
         room.save(update_fields=['status'])
         round_obj = create_round(room)
-    broadcast(room, {'type': 'rematch_started', 'roundId': str(round_obj.id), 'countdown': 3})
+    broadcast(room, _countdown_payload(round_obj))
     return JsonResponse(room_snapshot(room, player))

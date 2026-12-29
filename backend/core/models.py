@@ -47,6 +47,12 @@ class GameRound(models.Model):
     winner = models.ForeignKey(Player, null=True, blank=True, on_delete=models.SET_NULL, related_name='won_rounds')
     announcement_position = models.PositiveSmallIntegerField(default=0)
     announcement_sequence = models.JSONField(default=list)
+    countdown_ends_at = models.DateTimeField(null=True, blank=True)
+    turn_order = models.JSONField(default=list)
+    turn_position = models.PositiveSmallIntegerField(null=True, blank=True)
+    active_player = models.ForeignKey(
+        Player, null=True, blank=True, on_delete=models.SET_NULL, related_name='active_rounds'
+    )
     started_at = models.DateTimeField(auto_now_add=True)
     ended_at = models.DateTimeField(null=True, blank=True)
 
